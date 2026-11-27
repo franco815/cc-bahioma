@@ -208,6 +208,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
   'use strict';
 
   var XLSX_PATH = 'MAD_Bahioma_CC.xlsx';
+  var VERSION = '27/11/2026 · r4';
   var MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   var MESES_CAP = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
   var MES_ALIAS = { ene: 1, feb: 2, mar: 3, abr: 4, may: 5, jun: 6, jul: 7, ago: 8, sep: 9, set: 9, sept: 9, oct: 10, nov: 11, dic: 12 };
@@ -259,6 +260,15 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
   function periodo(m) { return MESES_CAP[m.mes - 1] + ' ' + m.anio; }
   function todayISO() { var d = new Date(); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  /* Fecha en que un movimiento entra a la cuenta: el día 1 del mes de pago que dice el vencimiento ("1 al 10 de Diciembre").
+     Si no se puede leer el vencimiento, entra apenas se carga. */
+  function dueDateOf(m) {
+    var v = norm(m.vencimiento || ''), mm = v.match(/de\s+([a-z]+)/);
+    var mon = mm ? toMonth(mm[1]) : null;
+    if (!mon) return null;
+    var y = m.anio + (mon < m.mes ? 1 : 0);
+    return y + '-' + pad2(mon) + '-01';
+  }
   function isDirecto(tipo) { var t = norm(tipo); return /^transf/.test(t) || /^efe/.test(t) || /^dep/.test(t); }
   function conceptLabel(c) { var k = norm(c); return CONCEPT_LABEL[k] || (c || 'Otros'); }
   function conceptKey(c) { return CONCEPT_KEY[norm(c)] || 'otros'; }
@@ -400,20 +410,24 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     if (!anio) anio = new Date().getFullYear();
 
     var movRows = [['Año', 'Mes', 'Concepto', 'Vencimiento', 'Factura N°', 'Neto', 'IVA', 'Importe', 'Forma de pago', 'Estado', 'Fecha de pago', 'Observaciones']];
+    var anioRow = anio, prevMes = 0;
     for (var r = hr + 1; r < rows.length; r++) {
       var row = rows[r], mes = cell(row, cMes), tipo = cell(row, cTipo);
       if (txt(mes) === '' && txt(tipo) === '') continue;
-      if (!toMonth(mes)) continue;
+      var mesN = toMonth(mes);
+      if (!mesN) continue;
+      if (prevMes && prevMes - mesN >= 6) anioRow += 1;   /* la tabla es cronológica: de Diciembre pasa a Enero del año siguiente */
+      prevMes = mesN;
       var est = txt(cell(row, cEstado)), estN = norm(est), estado = '', fpago = '';
       var md = est.match(/(\d{1,2})[\/\-.](\d{1,2})(?:[\/\-.](\d{2,4}))?/);
-      if (estN.indexOf('sald') === 0 || estN.indexOf('pag') === 0 || estN.indexOf('cobr') === 0) { estado = 'Saldado'; if (md) fpago = toISO(md[0], anio); }
+      if (estN.indexOf('sald') === 0 || estN.indexOf('pag') === 0 || estN.indexOf('cobr') === 0) { estado = 'Saldado'; if (md) fpago = toISO(md[0], anioRow); }
       else if (estN.indexOf('pend') === 0 || estN === '') estado = 'Pendiente';
       else estado = est;
       var forma = txt(cell(row, cForma)), echeq = norm(cell(row, cEcheq));
       if (!forma && echeq === 'si') forma = 'CC';
       var venc = txt(cell(row, cVenc)), mv = venc.match(/se paga\s+(\d{1,2})\s*\/\s*(\d{1,2})\s+de\s+(.+)/i);
       if (mv) venc = mv[1] + ' al ' + mv[2] + ' de ' + legacyMes(mv[3]);
-      movRows.push([anio, legacyMes(mes), txt(tipo), venc, col.factura >= 0 ? cell(row, col.factura) : null,
+      movRows.push([anioRow, legacyMes(mes), txt(tipo), venc, col.factura >= 0 ? cell(row, col.factura) : null,
         col.neto >= 0 ? cell(row, col.neto) : null, col.iva >= 0 ? cell(row, col.iva) : null, col.importe >= 0 ? cell(row, col.importe) : null,
         forma, estado, fpago, '']);
     }
@@ -440,7 +454,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
         else if (en.indexOf('rech') === 0 || en.indexOf('anul') === 0) estC = 'Rechazado';
         else estC = txt(cell(row, bc.estado));
         var fe = toISO(cell(row, bc.fecha), anio), fc = toISO(cell(row, bc.fcobro), anio);
-        if (fe && fc && fc < fe) fc = String(+fc.slice(0, 4) + 1) + fc.slice(4);   /* cobro "15/1" de un cheque emitido en diciembre */
+        if (fe && fc && fc < fe && +fe.slice(5, 7) >= 11 && +fc.slice(5, 7) <= 2) fc = String(+fc.slice(0, 4) + 1) + fc.slice(4);   /* cobro "15/1" de un cheque emitido en diciembre */
         var bN = norm(banco), tipoC = 'Cheque';
         if (/^transf/.test(bN) || bN === 'tr') { tipoC = 'Transferencia'; banco = ''; }
         else if (/^efe/.test(bN) || bN === 'efvo') { tipoC = 'Efectivo'; banco = ''; }
@@ -549,7 +563,11 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     var entregadosL = C.filter(function (c) { return c.estado !== 'Rechazado'; });
     var cobradoL = C.filter(function (c) { return c.estado === 'Cobrado'; });
     var carteraL = C.filter(function (c) { return c.estado === 'En cartera'; });
-    var conMonto = M.filter(function (m) { return m.importe != null; });
+    var hoy = todayISO();
+    var conMontoAll = M.filter(function (m) { return m.importe != null; });
+    conMontoAll.forEach(function (m) { m.vence = dueDateOf(m); m.aVencer = !!(m.vence && m.vence > hoy); });
+    var conMonto = conMontoAll.filter(function (m) { return !m.aVencer; });        /* ya entraron a la cuenta */
+    var aVencerL = conMontoAll.filter(function (m) { return m.aVencer; }).sort(function (a, b) { return a.vence < b.vence ? -1 : 1; });
     var sinMonto = M.filter(function (m) { return m.importe == null; });
     var saldadosL = conMonto.filter(function (m) { return m.estado === 'Saldado'; });
     var abiertosL = conMonto.filter(function (m) { return m.estado !== 'Saldado'; });
@@ -572,12 +590,13 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
       trasladado: sum(conMonto, function (m) { return m.importe; }), nTrasladado: conMonto.length,
       abiertos: sum(abiertosL, function (m) { return m.importe; }), nAbiertos: abiertosL.length,
       sinFacturar: sum(sinFacturarL, function (m) { return m.importe; }), nSinFacturar: sinFacturarL.length,
-      sinMonto: sinMonto, iva: sum(M, function (m) { return m.iva; }),
+      sinMonto: sinMonto, aVencer: aVencerL, aVencerSum: sum(aVencerL, function (m) { return m.importe; }),
+      iva: sum(conMonto, function (m) { return m.iva; }),
       impCheque: sum(C, function (c) { return c.impCheque; })
     };
     s.entregado = Math.round((s.cheques + s.directos) * 100) / 100;
     s.saldo = Math.round((s.entregado - s.trasladado) * 100) / 100;
-    var hoy = todayISO();
+    s.proyectado = Math.round((s.saldo - s.aVencerSum) * 100) / 100;
     s.cartera = carteraL.slice().sort(function (a, b) { return (a.fechaCobro || a.fecha || '') < (b.fechaCobro || b.fecha || '') ? -1 : 1; });
     s.carteraVencidos = s.cartera.filter(function (c) { return c.fechaCobro && c.fechaCobro <= hoy; }).length;
 
@@ -674,21 +693,25 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     var traSub = plural(s.nTrasladado, 'movimiento', 'movimientos') + (s.iva ? ' · ' + money(s.iva) + ' de IVA incluido' : '') + (s.nAbiertos ? ' · ' + plural(s.nAbiertos, 'pendiente de cancelar', 'pendientes de cancelar') : '');
     var facSub = s.nSinFacturar ? plural(s.nSinFacturar, 'movimiento ya en cuenta sin factura emitida', 'movimientos ya en cuenta sin factura emitida') : 'Todo lo trasladado está facturado';
     var cartSub = s.nCartera ? plural(s.nCartera, 'cheque en cartera', 'cheques en cartera') + (s.carteraVencidos ? ' · ' + s.carteraVencidos + ' con fecha de cobro cumplida, a confirmar' : (s.cartera[0] && s.cartera[0].fechaCobro ? ' · próximo cobro ' + fdate(s.cartera[0].fechaCobro) : '')) + '. Ya cuentan en el saldo.' : 'Todo lo entregado está acreditado';
-    var next = s.sinMonto.length ? s.sinMonto.map(function (m) { return conceptLabel(m.concepto).replace(' (DO)', '') + ' ' + MESES_CAP[m.mes - 1] + (m.vencimiento ? ' (vence ' + m.vencimiento.replace(/^1 al 10 de /, '1-10 ') + ')' : ''); }).join(' · ') : 'Sin vencimientos abiertos sin monto';
+    var lab = function (m) { return conceptLabel(m.concepto).replace(' (DO)', '') + ' ' + MESES_CAP[m.mes - 1]; };
+    var proyParts = [];
+    if (s.aVencer.length) proyParts.push('A vencer: ' + s.aVencer.slice(0, 3).map(function (m) { return lab(m) + ' ' + money(m.importe); }).join(', ') + (s.aVencer.length > 3 ? ' y ' + (s.aVencer.length - 3) + ' más' : ''));
+    if (s.sinMonto.length) proyParts.push('Sin monto todavía: ' + s.sinMonto.slice(0, 3).map(lab).join(', ') + (s.sinMonto.length > 3 ? ' y ' + (s.sinMonto.length - 3) + ' más' : ''));
+    var next = proyParts.length ? proyParts.join(' · ') : 'No hay vencimientos futuros cargados';
     return '<section class="hero" aria-label="Resumen">' +
       '<div class="tile saldo"><span class="eyebrow">Saldo de cuenta corriente</span><span class="v num">' + money(s.saldo) + '</span>' + chip + '<span class="s">' + sub + '</span></div>' +
       '<div class="tile"><span class="eyebrow">Entregado por Bahioma</span><span class="v num">' + money(s.entregado) + '</span><span class="s">' + entSub + '</span></div>' +
       '<div class="tile"><span class="eyebrow">Trasladado por MAD ESTUDIO</span><span class="v num">' + money(s.trasladado) + '</span><span class="s">' + traSub + '</span></div>' +
       '<div class="tile"><span class="eyebrow">Por acreditar</span><span class="v num">' + money(s.enCartera) + '</span><span class="s">' + cartSub + '</span></div>' +
       '<div class="tile"><span class="eyebrow">Sin facturar</span><span class="v num">' + money(s.sinFacturar) + '</span><span class="s">' + facSub + '</span></div>' +
-      '<div class="tile proy"><span class="eyebrow">A definir</span><span class="v num">' + (s.sinMonto.length ? plural(s.sinMonto.length, 'vencimiento sin monto', 'vencimientos sin monto') : 'Ninguno') + '</span><span class="s">' + esc(next) + '</span></div>' +
+      '<div class="tile proy"><span class="eyebrow">Saldo proyectado</span><span class="v num">' + money(s.proyectado) + '</span><span class="s">' + esc(next) + '</span></div>' +
       '</section>';
   }
 
   function renderMovimientos(d) {
     var f = state.filter;
     var list = d.movimientos.slice().sort(function (a, b) { return (a.anio - b.anio) || (a.mes - b.mes) || conceptKey(a.concepto).localeCompare(conceptKey(b.concepto)); });
-    if (f === 'pendientes') list = list.filter(function (m) { return m.estado !== 'Saldado'; });
+    if (f === 'pendientes') list = list.filter(function (m) { return m.estado !== 'Saldado' && !m.aVencer; });
     if (f === 'saldados') list = list.filter(function (m) { return m.estado === 'Saldado'; });
     if (f === 'sinfacturar') list = list.filter(function (m) { return m.importe != null && !m.factura; });
     var rows = list.map(function (m) {
@@ -703,14 +726,14 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
         '<td class="r num">' + (m.iva == null ? '<span class="muted">—</span>' : money(m.iva)) + '</td>' +
         '<td class="r num amt">' + imp + '</td>' +
         '<td>' + pago + '</td>' +
-        '<td>' + (m.importe == null ? '<span class="chip info">A definir</span>' : chipEstado(m.estado)) + '</td>' +
+        '<td>' + (m.importe == null ? '<span class="chip info">A definir</span>' : (m.aVencer ? '<span class="chip info">A vencer</span>' : chipEstado(m.estado))) + '</td>' +
         '</tr>';
     }).join('');
     var tot = sum(list, function (m) { return m.importe; });
     var totRow = list.length ? '<tr class="total"><td colspan="4">Total ' + (f === 'todos' ? 'de movimientos' : f) + '</td><td class="r num">' + money(sum(list, function (m) { return m.neto; })) + '</td><td class="r num">' + money(sum(list, function (m) { return m.iva; })) + '</td><td class="r num">' + money(tot) + '</td><td colspan="2"></td></tr>' : '';
     var fb = function (key, label) { return '<button type="button" class="fbtn" data-filter="' + key + '" aria-pressed="' + (f === key) + '">' + label + '</button>'; };
     return '<section class="section" aria-labelledby="h-mov">' +
-      '<div class="sec-head"><div><h2 id="h-mov">Movimientos</h2><p class="desc">Lo que MAD ESTUDIO le traslada a Bahioma, mes por mes; cada importe entra a la cuenta corriente apenas se carga. Las cargas sociales se pagan del 1 al 10 del mes siguiente. "Sin facturar" marca lo que ya está en cuenta pero todavía no tiene factura emitida.</p></div>' +
+      '<div class="sec-head"><div><h2 id="h-mov">Movimientos</h2><p class="desc">Lo que MAD ESTUDIO le traslada a Bahioma, mes por mes; cada importe entra a la cuenta corriente el día 1 de su mes de pago (si ya pasó, apenas se carga). Las cargas sociales se pagan del 1 al 10 del mes siguiente. "Sin facturar" marca lo que ya está en cuenta pero todavía no tiene factura emitida.</p></div>' +
       '<div class="filters" role="group" aria-label="Filtrar">' + fb('todos', 'Todos') + fb('pendientes', 'Pendientes') + fb('saldados', 'Saldados') + fb('sinfacturar', 'Sin facturar') + '</div></div>' +
       '<div class="card"><div class="tbl-wrap"><table><thead><tr><th>Período</th><th>Concepto</th><th>Vencimiento</th><th class="r">Factura</th><th class="r">Neto</th><th class="r">IVA</th><th class="r">Importe</th><th>Pago</th><th>Estado</th></tr></thead>' +
       '<tbody>' + (rows || '<tr><td colspan="9" class="empty">No hay movimientos ' + (f === 'todos' ? 'cargados' : f) + '.</td></tr>') + totRow + '</tbody></table></div></div></section>';
@@ -726,6 +749,17 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
         '<td class="r num bal' + (e.saldo < 0 ? ' neg' : '') + '">' + money(e.saldo) + '</td>' +
         '</tr>';
     }).join('');
+    var running = s.saldo;
+    var av = s.aVencer.map(function (m) {
+      running = Math.round((running - m.importe) * 100) / 100;
+      return '<tr class="open">' +
+        '<td class="num muted">' + (m.vence ? fdate(m.vence) : '—') + '</td>' +
+        '<td class="wrap"><span class="kind">A vencer</span><br>' + esc(conceptLabel(m.concepto)) + ' · ' + esc(periodo(m)) + '<span class="sub">' + (m.vencimiento ? 'Vence ' + esc(m.vencimiento) + ' · ' : '') + 'entra a la cuenta el ' + fdate(m.vence) + (m.factura ? '' : ' · sin facturar') + '</span></td>' +
+        '<td></td>' +
+        '<td class="r num muted">' + money(m.importe) + '</td>' +
+        '<td class="r num muted">' + money(running) + '</td>' +
+        '</tr>';
+    }).join('');
     var pend = s.sinMonto.map(function (m) {
       return '<tr class="open">' +
         '<td class="num muted">' + (m.vencimiento ? esc(m.vencimiento) : '—') + '</td>' +
@@ -736,11 +770,11 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
         '</tr>';
     }).join('');
     var actual = '<tr class="total"><td colspan="4">Saldo actual de la cuenta corriente</td><td class="r num' + (s.saldo < 0 ? ' neg' : '') + '">' + money(s.saldo) + '</td></tr>';
-    var proy = '';
+    var proy = av ? '<tr class="total"><td colspan="4">Saldo proyectado <span class="muted">(con lo cargado a vencer' + (s.sinMonto.length ? ', sin contar lo que no tiene monto' : '') + ')</span></td><td class="r num' + (s.proyectado < 0 ? ' neg' : '') + '">' + money(s.proyectado) + '</td></tr>' : '';
     return '<section class="section" aria-labelledby="h-cc">' +
-      '<div class="sec-head"><div><h2 id="h-cc">Cuenta corriente</h2><p class="desc">Crédito: cada cheque o transferencia que entrega Bahioma (los cheques cuentan desde que se entregan, aunque todavía no estén acreditados). Débito: cada movimiento con importe cargado, con IVA cuando está facturado. En gris, los vencimientos que todavía no tienen monto.</p></div></div>' +
+      '<div class="sec-head"><div><h2 id="h-cc">Cuenta corriente</h2><p class="desc">Crédito: cada cheque o transferencia que entrega Bahioma (los cheques cuentan desde que se entregan, aunque todavía no estén acreditados). Débito: cada movimiento con importe, con IVA cuando está facturado, desde el día 1 de su mes de pago. En gris, lo que todavía no entró: vencimientos futuros ya cargados y meses sin monto.</p></div></div>' +
       '<div class="card ledger"><div class="tbl-wrap"><table><thead><tr><th>Fecha</th><th>Detalle</th><th class="r">Crédito</th><th class="r">Débito</th><th class="r">Saldo</th></tr></thead>' +
-      '<tbody>' + (rows || '<tr><td colspan="5" class="empty">Todavía no hay cobros ni movimientos aplicados.</td></tr>') + actual + pend + '</tbody></table></div></div></section>';
+      '<tbody>' + (rows || '<tr><td colspan="5" class="empty">Todavía no hay cobros ni movimientos aplicados.</td></tr>') + actual + av + pend + proy + '</tbody></table></div></div></section>';
   }
 
   function renderCobros(d) {
@@ -817,12 +851,12 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
 
   function renderFoot() {
     return '<footer class="foot">' +
-      '<div><h3>Cómo se lee</h3><p>Cada cheque o transferencia que Bahioma entrega es un crédito en la cuenta corriente, desde el momento en que se entrega. Cada movimiento (cargas sociales u honorarios, con IVA cuando está facturado) es un débito apenas se carga su importe.</p><p>Saldo positivo: Bahioma tiene plata a favor. Saldo negativo: Bahioma le debe ese monto a MAD ESTUDIO. Que un cheque esté o no acreditado es un dato de tesorería y se informa aparte.</p></div>' +
+      '<div><h3>Cómo se lee</h3><p>Cada cheque o transferencia que Bahioma entrega es un crédito en la cuenta corriente, desde el momento en que se entrega. Cada movimiento (cargas sociales u honorarios, con IVA cuando está facturado) es un débito desde el día 1 de su mes de pago; lo cargado para meses futuros se muestra como "a vencer" y entra solo cuando llega.</p><p>Saldo positivo: Bahioma tiene plata a favor. Saldo negativo: Bahioma le debe ese monto a MAD ESTUDIO. Que un cheque esté o no acreditado es un dato de tesorería y se informa aparte.</p></div>' +
       '<div><h3>Vencimientos</h3><p>Las cargas sociales se abonan del 1 al 10 del mes siguiente al del servicio. Los honorarios, según lo acordado en cada período.</p><p>Cuando un movimiento se factura, el IVA se suma al importe a pagar. Lo marcado "sin facturar" ya está en cuenta y recibirá su factura más adelante.</p></div>' +
       '<div><h3>Datos</h3><p>' + (state.source === 'sheets'
         ? 'Fuente: planilla de MAD ESTUDIO en Google Sheets, leída en vivo al abrir esta página. Esta vista es de solo lectura; para ver cambios recientes, recargá.'
         : 'Fuente: planilla de MAD ESTUDIO (<code>' + esc(XLSX_PATH) + '</code>). Esta vista es de solo lectura; se actualiza cuando MAD ESTUDIO publica una planilla nueva.') +
-      '</p><p class="ro">● Solo lectura</p></div>' +
+      '</p><p class="ro">● Solo lectura · versión ' + VERSION + '</p></div>' +
       '</footer>';
   }
 
